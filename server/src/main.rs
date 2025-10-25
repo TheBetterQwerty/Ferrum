@@ -99,6 +99,7 @@ async fn handle_con(socket: TcpStream, users: ThreadLock<String, OwnedWriteHalf>
     // send packet to everyone that user joined
     let mut join_ack = Packet::new("SERVER", "SERVER");
     join_ack.set_data_unencrypted(&format!("{} joined the chat!", &username));
+    join_ack.set_kind(PacketKind::JOIN);
     broadcast(packet, users.clone()).await;
 
     loop {
@@ -136,6 +137,7 @@ async fn handle_con(socket: TcpStream, users: ThreadLock<String, OwnedWriteHalf>
 
     let mut left_ack = Packet::new("SERVER", "SERVER");
     left_ack.set_data_unencrypted(&format!("{} left the chat!", &username));
+    left_ack.set_kind(PacketKind::LEFT);
     broadcast(left_ack, users.clone()).await;
 }
 

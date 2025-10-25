@@ -16,6 +16,8 @@ pub enum PacketKind {
     SERVER, // only for server sent messages
     PRIVATE, // only for private messages
     MESSAGE, // other messages
+    JOIN, // joined chat
+    LEFT, // left chat
     USERLIST, // syn and ack for userlist
     INVALID, // unknown packet
 }
@@ -45,7 +47,7 @@ impl Packet {
             time,
             enc: false,
             kind: PacketKind::INVALID,
-            nonce: (0..12).map(|_| { random::<u8>() }).collect(),
+            nonce: get_nonce(),
             data: String::new(),
             sender: sender.to_string(),
             reciever: reciever.to_string(),
@@ -145,6 +147,10 @@ impl Packet {
     }
 }
 
+pub fn get_nonce() -> Vec<u8> {
+    (0..12).map(|_| { random::<u8>() }).collect()
+}
+
 pub fn get_color(name: &str) -> (u8, u8, u8) {
     let h = hash(name.to_string());
     let r = (h[0] % 140) + 80;
@@ -168,7 +174,7 @@ pub fn fgets(text: &str) -> String {
     data.trim_end().to_string()
 }
 
-fn encrypt(key: &[u8], data: &str, nonce: &[u8]) -> Result<String, String> {
+pub fn encrypt(key: &[u8], data: &str, nonce: &[u8]) -> Result<String, String> {
     let key = Key::<Aes256Gcm>::from_slice(key);
     let nonce = Nonce::from_slice(nonce);
     let cipher = Aes256Gcm::new(key);
@@ -181,7 +187,7 @@ fn encrypt(key: &[u8], data: &str, nonce: &[u8]) -> Result<String, String> {
     Ok(encode(ciphertext))
 }
 
-fn decrypt(key: &[u8], data: &str, nonce: &[u8]) -> Result<String, String> {
+pub fn decrypt(key: &[u8], data: &str, nonce: &[u8]) -> Result<String, String> {
     let key = Key::<Aes256Gcm>::from_slice(key);
     let nonce = Nonce::from_slice(nonce);
     let cipher = Aes256Gcm::new(key);
