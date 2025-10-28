@@ -1,3 +1,4 @@
+#![allow(deprecated)]
 use serde::{Serialize, Deserialize};
 use rand::random;
 use std::time::{UNIX_EPOCH, SystemTime};
@@ -5,7 +6,7 @@ use std::io::{self, Write};
 use sha2::{Sha256, Digest};
 use hmac::{Hmac, Mac};
 use hmac::digest::KeyInit as HmacKeyInit;
-use hex::{encode, decode};
+use hex::{encode, decode, FromHexError};
 use aes_gcm::{
     aead::Aead, Aes256Gcm, Key, Nonce,
 };
@@ -149,6 +150,20 @@ impl Packet {
 
 pub fn get_nonce() -> Vec<u8> {
     (0..12).map(|_| { random::<u8>() }).collect()
+}
+
+pub fn encode_data<T>(data: T) -> String
+where
+    T: AsRef<[u8]>
+{
+    encode(data)
+}
+
+pub fn decode_data<T>(data: T) -> Result<Vec<u8>, FromHexError>
+where
+    T: AsRef<[u8]>
+{
+    decode(data)
 }
 
 pub fn get_color(name: &str) -> (u8, u8, u8) {
