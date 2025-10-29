@@ -2,10 +2,20 @@ use tokio::net::{tcp::{OwnedReadHalf, OwnedWriteHalf}, TcpStream};
 use utils::{PacketKind, Packet};
 use std::sync::OnceLock;
 use std::io::{Result, Write};
+use std::sync::{Arc, LazyLock};
+use std::collections::HashMap;
+use tokio::sync::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const ADDRS: &str = "127.0.0.1:8080";
 static KEY: OnceLock<[u8; 32]> = OnceLock::new();
+static LIST: LazyLock<Arc<Mutex<HashMap<String, String>>>> = LazyLock::new(|| {
+    Arc::new(Mutex::new(HashMap::new()))
+});
+
+/* TODO:
+* 154: change dec(enc_username) and use brutforce on the LIST to find the key
+* */
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -15,9 +25,9 @@ async fn main() -> Result<()> {
 
     let _ = KEY.set(utils::hash(utils::fgets("Enter your password: ")));
 
+
     let nonce = utils::get_nonce();
     let x = utils::encode_data(&nonce);
-    println!("{}", x.len());
 
     let enc_username = format!(
         "{}{}",
@@ -25,16 +35,14 @@ async fn main() -> Result<()> {
         utils::encrypt(KEY.get().unwrap(), &username, &nonce).unwrap(),
     );
 
-    let mut packet = Packet::new(&enc_username, "SERVER");
-    packet.set_kind(PacketKind::LOGIN);
-    let syn_packet = packet.serialize();
+    let (reader, writer) = stream.into_split();
+    let writer = Arc::new(Mutex::new(writer));
+    let writer_clone = Arc::clone(&writer);
 
-    let (reader, mut writer) = stream.into_split();
-
-    writer.write_all(&syn_packet).await?;
+    let user = enc_username.clone();
 
     tokio::spawn(async move {
-        handle_server(reader).await;
+        handle_server(reader, writer_clone, user).await;
     });
 
     handle_write(writer, enc_username, username).await;
@@ -42,10 +50,19 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-async fn handle_write(mut writer: OwnedWriteHalf, enc_username: String, username: String) {
+async fn handle_write(writer: Arc<Mutex<OwnedWriteHalf>>, enc_username: String, username: String) {
     let stdin = tokio::io::stdin();
     let mut reader = tokio::io::BufReader::new(stdin);
     let mut line = String::new();
+
+    let mut packet = Packet::new(&enc_username, "SERVER");
+    packet.set_kind(PacketKind::LOGIN);
+    let syn_packet = packet.serialize();
+
+    if let Err(err) = writer.lock().await.write_all(&syn_packet).await {
+        eprintln!("[!] Error: {err}");
+        return;
+    }
 
     loop {
         print!("\r{}: ", username.trim());
@@ -57,26 +74,52 @@ async fn handle_write(mut writer: OwnedWriteHalf, enc_username: String, username
             break;
         }
 
-        let line = line.trim();
+        let mut line = line.trim().to_string();
         if line.is_empty() {
             continue;
         }
-        /* TODO: handle private message */
 
-        let mut packet = Packet::new(&enc_username, "SERVER");
-        packet.set_kind(PacketKind::MESSAGE);
-        packet.set_data(KEY.get().unwrap(), line);
+        let (kind, recv);
+
+        if line.starts_with("/p") {
+            kind = PacketKind::PRIVATE;
+            let data: Vec<_> = line.splitn(3, ' ').collect();
+            if data.len() < 3 {
+                println!("\r[?] Usage: /p <reciever> <message>"); // 0 1 2
+                continue;
+            }
+
+            {
+                let map = LIST.lock().await;
+                recv = match map.get(data[1]).cloned() {
+                    Some(x) => x,
+                    None => {
+                        println!("[!] Error: user doesnt exists!");
+                        continue;
+                    }
+                };
+            }
+
+            line = data[2].to_string();
+        } else {
+            kind = PacketKind::MESSAGE;
+            recv = String::from("SERVER");
+        }
+
+        let mut packet = Packet::new(&enc_username, &recv);
+        packet.set_kind(kind);
+        packet.set_data(KEY.get().unwrap(), &line);
 
         let pkt = packet.serialize();
 
-        if let Err(err) = writer.write_all(&pkt).await {
+        if let Err(err) = writer.lock().await.write_all(&pkt).await {
             eprintln!("[!] Error: {err}");
             break;
         }
     }
 }
 
-async fn handle_server(mut reader: OwnedReadHalf) {
+async fn handle_server(mut reader: OwnedReadHalf, writer: Arc<Mutex<OwnedWriteHalf>>, username: String) {
     let mut buffer = [0u8; 4096];
     loop {
         let size = match reader.read(&mut buffer).await {
@@ -90,6 +133,14 @@ async fn handle_server(mut reader: OwnedReadHalf) {
 
         let packet = Packet::deserialize(&buffer[..size]).unwrap();
 
+        let (hour, minute) = {
+            let time = packet.time() % (24 * 3600);
+            let hours = time / 3600;
+            let minute = (time % 3600) / 60;
+            (hours, minute)
+        };
+
+
         match packet.get_kind() {
             PacketKind::MESSAGE => {
                 let data = match packet.decrypt_pkt(KEY.get().unwrap()) {
@@ -98,13 +149,6 @@ async fn handle_server(mut reader: OwnedReadHalf) {
                         eprintln!("Error: {err}");
                         return;
                     }
-                };
-
-                let (hour, minute) = {
-                    let time = packet.time() % (24 * 3600);
-                    let hours = time / 3600;
-                    let minute = (time % 3600) / 60;
-                    (hours, minute)
                 };
 
                 println!("\r[{}:{}] {} {}",
@@ -124,13 +168,6 @@ async fn handle_server(mut reader: OwnedReadHalf) {
                     }
                 };
 
-                let (hour, minute) = {
-                    let time = packet.time() % (24 * 3600);
-                    let hours = time / 3600;
-                    let minute = (time % 3600) / 60;
-                    (hours, minute)
-                };
-
                 println!("\r[{}:{}] {}(private) {}",
                     hour, minute,
                     dec_username(packet.sender()).unwrap_or("guest".to_string()),
@@ -139,13 +176,6 @@ async fn handle_server(mut reader: OwnedReadHalf) {
             },
 
             PacketKind::SERVER => {
-                let (hour, minute) = {
-                    let time = packet.time() % (24 * 3600);
-                    let hours = time / 3600;
-                    let minute = (time % 3600) / 60;
-                    (hours, minute)
-                };
-
                 println!("\r[{}:{}] {} {}",
                     hour, minute,
                     packet.sender(),
@@ -153,19 +183,39 @@ async fn handle_server(mut reader: OwnedReadHalf) {
                 );
             },
 
-            PacketKind::JOIN | PacketKind::LEFT => {
-                let (hour, minute) = {
-                    let time = packet.time() % (24 * 3600);
-                    let hours = time / 3600;
-                    let minute = (time % 3600) / 60;
-                    (hours, minute)
-                };
-
-                println!("\r[{}:{}] {} {}",
+            PacketKind::JOIN => {
+                println!("\r[{}:{}] [SERVER] {} {}",
                     hour, minute,
-                    dec_username(packet.sender()).unwrap_or("guest".to_string()),
-                    packet.data()
+                    dec_username(packet.data()).unwrap_or("guest".to_string()),
+                    "joined the chat!"
                 );
+
+                let mut packet = Packet::new(&username, "SERVER");
+                packet.set_kind(PacketKind::USERLIST);
+
+                if let Err(err) = writer.lock().await.write_all(&packet.serialize()).await {
+                    eprintln!("[!] Error: {err}");
+                    return;
+                }
+            },
+
+            PacketKind::LEFT => {
+                println!("\r[{}:{}] [SERVER] {} {}",
+                    hour, minute,
+                    dec_username(packet.data()).unwrap_or("guest".to_string()),
+                    "left the chat!"
+                );
+                let mut packet = Packet::new(&username, "SERVER");
+                packet.set_kind(PacketKind::USERLIST);
+
+                if let Err(err) = writer.lock().await.write_all(&packet.serialize()).await {
+                    eprintln!("[!] Error: {err}");
+                    return;
+                }
+            },
+
+            PacketKind::USERLIST => {
+                user_list(packet.data()).await;
             },
 
             _ => {}
@@ -188,18 +238,24 @@ fn dec_username(username: String) -> Option<String> {
     utils::decrypt(key, &name, &nonce_bytes).ok()
 }
 
-#[allow(dead_code)]
-async fn user_list(data: String) -> Vec<String> {
-    data
-        .split("\t")
-        .filter_map(|x| {
-            if x.len() < 24 {
-                eprintln!("[!] Error: Length of username is {}", x.len());
-                return None;
-            }
+async fn user_list(data: String) {
+    let mut map = LIST.lock().await;
+    map.clear();
 
-            let (nonce, data) = x.split_at(24);
-            let nonce = utils::decode_data(nonce).unwrap();
-            Some(utils::decrypt(KEY.get().unwrap(), data, &nonce).unwrap())
-        }).collect()
+    for x in data.split("\t") {
+        if x.is_empty() {
+            continue;
+        }
+
+        if x.len() < 24 {
+            eprintln!("[!] Error: Length of username is x{}", x.len());
+            continue;
+        }
+
+        let (nonce, enc_username) = x.split_at(24);
+        let nonce = utils::decode_data(nonce).unwrap();
+        let username = utils::decrypt(KEY.get().unwrap(), enc_username, &nonce).unwrap();
+
+        map.insert(username, x.to_string());
+    }
 }

@@ -17,8 +17,7 @@ type ThreadLock<T,G> = Arc<Mutex<HashMap<T, G>>>;
 const ADDRS: &'static str = "127.0.0.1:8080";
 
 /* TODO:
-* -> Usernames will be encrypted with the same key too,
-*    so names will be anon
+* solve people joining with different password
 * */
 
 #[tokio::main]
@@ -67,24 +66,12 @@ async fn handle_con(socket: TcpStream, users: ThreadLock<String, OwnedWriteHalf>
 
     let username: String = packet.sender();
 
-    /*
-    for res in RESERVED {
-        if res.eq_ignore_ascii_case(&username) {
-            let mut ack = Packet::new("SERVER", &username);
-            ack.set_data_unencrypted(&format!("'{}' is a reserved username!", username));
-            let packet = ack.serialize();
-            if let Err(err) = writer.write_all(&packet).await {
-                eprintln!("[!] Error: {}", err);
-            }
-            return;
-        }
-    } */
-
     // save to the list of users
     {
         let mut clients = users.lock().await;
         if let Some(_) = clients.get(&username) {
             let mut ack = Packet::new("SERVER", &username);
+            ack.set_kind(PacketKind::SERVER);
             ack.set_data_unencrypted("Username already taken!");
             let packet = ack.serialize();
             if let Err(err) = writer.write_all(&packet).await {
@@ -96,11 +83,10 @@ async fn handle_con(socket: TcpStream, users: ThreadLock<String, OwnedWriteHalf>
         }
     }
 
-    // send packet to everyone that user joined
     let mut join_ack = Packet::new("SERVER", "SERVER");
-    join_ack.set_data_unencrypted(&format!("{} joined the chat!", &username));
+    join_ack.set_data_unencrypted(&username);
     join_ack.set_kind(PacketKind::JOIN);
-    broadcast(packet, users.clone()).await;
+    broadcast(join_ack, users.clone()).await;
 
     loop {
         let size = match reader.read(&mut buffer).await {
@@ -136,7 +122,7 @@ async fn handle_con(socket: TcpStream, users: ThreadLock<String, OwnedWriteHalf>
     }
 
     let mut left_ack = Packet::new("SERVER", "SERVER");
-    left_ack.set_data_unencrypted(&format!("{} left the chat!", &username));
+    left_ack.set_data_unencrypted(&username);
     left_ack.set_kind(PacketKind::LEFT);
     broadcast(left_ack, users.clone()).await;
 }
@@ -172,6 +158,7 @@ async fn unicast(packet: Packet, users: ThreadLock<String, OwnedWriteHalf>) {
             }
             let mut ack_pkt = Packet::new("SERVER", &packet.sender());
             ack_pkt.set_data_unencrypted(&format!("User '{}' doesn't exists!", reciever));
+            ack_pkt.set_kind(PacketKind::SERVER);
             let enc = ack_pkt.serialize();
             if let Some(writer) = clients.get_mut(&packet.sender()) {
                 if let Err(err) = writer.write_all(&enc).await {

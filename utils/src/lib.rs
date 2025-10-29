@@ -71,7 +71,6 @@ impl Packet {
             Err(err) => panic!("{err}")
         };
 
-        self.kind = PacketKind::MESSAGE;
         self.enc = true;
         self.data.push_str(&enc);
         self.hmac.push_str(&encode(result));
@@ -142,7 +141,6 @@ impl Packet {
     }
 
     pub fn set_data_unencrypted(&mut self, msg: &str) {
-        self.kind = PacketKind::SERVER;
         self.data = msg.to_string();
         self.enc = false;
     }
