@@ -2,12 +2,12 @@
 use std::{
     io::Result,
     collections::HashMap,
-    sync::Arc
+    sync::{Arc, OnceLock}
 };
 use tokio::{
     net::{TcpListener, TcpStream},
     io::{AsyncReadExt, AsyncWriteExt},
-    net::tcp::OwnedWriteHalf,
+    net::tcp::{OwnedWriteHalf, OwnedReadHalf},
     sync::Mutex
 };
 use utils::{Packet, PacketKind};
@@ -15,14 +15,25 @@ use utils::{Packet, PacketKind};
 type ThreadLock<T,G> = Arc<Mutex<HashMap<T, G>>>;
 
 const ADDRS: &'static str = "127.0.0.1:8080";
+const BUFFER_SPACE: usize = 4096;
+static AUTH: OnceLock<String> = OnceLock::new();
+static C: OnceLock<String> = OnceLock::new();
 
 /* TODO:
-* solve people joining with different password
+* # Potential Solution for different users logging without password
+*   . on startup create a random text(C)
+*   . send to first user and save the hmac it sends of that text using the real key
+*   . user2 joins give same random text(C) and if it returns the same hmac then allow else kick
+*
+*   # Issues:
+*   . if everyone leaves server doesnt remove the random key so we gotta give the same key else
+*   wont work this can be solved in next patch
 * */
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let users_list: ThreadLock<String, OwnedWriteHalf> = Arc::new(Mutex::new(HashMap::new()));
+    let _ = C.set(utils::encode_data(utils::get_nonce()));
 
     let stream = TcpListener::bind(ADDRS).await?;
     println!("[+] Listening on {}", ADDRS);
@@ -37,8 +48,52 @@ async fn main() -> Result<()> {
     }
 }
 
+async fn authentication(reader: &mut OwnedReadHalf,
+    writer: &mut OwnedWriteHalf, username: &str) -> bool
+{
+    let mut auth_packet = Packet::new("SERVER", username);
+    auth_packet.set_kind(PacketKind::AUTH);
+    auth_packet.set_data_unencrypted(C.get().unwrap());
+
+    if let Err(err) = writer.write_all(&auth_packet.serialize()).await {
+        eprintln!("[!] Error: {err}");
+        return false;
+    }
+
+    let mut buffer = [0; BUFFER_SPACE];
+
+    let size = match reader.read(&mut buffer).await {
+        Ok(0) => return false,
+        Ok(n) => n,
+        Err(err) => {
+            eprintln!("[!] Error: Failed to read from the socket; err = {err}!");
+            return false;
+        }
+    };
+
+    let ack_auth_packet = match Packet::deserialize(&buffer[..size]) {
+        Ok(x) => x,
+        Err(x) => {
+            eprintln!("[!] Error: Deserializing {x}");
+            return false;
+        }
+    };
+
+    if ack_auth_packet.get_kind() != PacketKind::AUTH {
+        return false;
+    }
+
+    if AUTH.get().is_none() {
+        // it wasnt set before so it means that its the first user
+        AUTH.set(ack_auth_packet.data()).unwrap();
+        true
+    } else {
+        AUTH.get().unwrap().eq(&ack_auth_packet.data())
+    }
+}
+
 async fn handle_con(socket: TcpStream, users: ThreadLock<String, OwnedWriteHalf>) {
-    let mut buffer = [0; 2096];
+    let mut buffer = [0; BUFFER_SPACE];
     let (mut reader, mut writer) = socket.into_split();
 
     // get the login data from the socket
@@ -65,6 +120,11 @@ async fn handle_con(socket: TcpStream, users: ThreadLock<String, OwnedWriteHalf>
     }
 
     let username: String = packet.sender();
+
+    if !authentication(&mut reader, &mut writer, &username).await {
+        // remove the client as its a bad client
+        return;
+    }
 
     // save to the list of users
     {
