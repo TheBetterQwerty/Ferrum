@@ -14,7 +14,6 @@ static LIST: LazyLock<Arc<Mutex<HashMap<String, String>>>> = LazyLock::new(|| {
 });
 
 /* TODO:
-* 154: change dec(enc_username) and use brutforce on the LIST to find the key
 * */
 
 #[tokio::main]
@@ -151,9 +150,14 @@ async fn handle_server(mut reader: OwnedReadHalf, writer: Arc<Mutex<OwnedWriteHa
                     }
                 };
 
-                println!("\r[{}:{}] {} {}",
+                println!("\r[{:02}:{:02}] {}: {}",
                     hour, minute,
-                    dec_username(packet.sender()).unwrap_or("guest".to_string()),
+                    get_username(packet.sender())
+                        .await
+                        .unwrap_or(
+                            dec_username(packet.sender())
+                                .unwrap_or("guest".to_string())
+                        ),
                     data
                 );
 
@@ -168,15 +172,20 @@ async fn handle_server(mut reader: OwnedReadHalf, writer: Arc<Mutex<OwnedWriteHa
                     }
                 };
 
-                println!("\r[{}:{}] {}(private) {}",
+                println!("\r[{:02}:{:02}] {}(private): {}",
                     hour, minute,
-                    dec_username(packet.sender()).unwrap_or("guest".to_string()),
+                    get_username(packet.sender())
+                        .await
+                        .unwrap_or(
+                            dec_username(packet.sender())
+                                .unwrap_or("guest".to_string())
+                        ),
                     data
                 );
             },
 
             PacketKind::SERVER => {
-                println!("\r[{}:{}] {} {}",
+                println!("\r[{:02}:{:02}] {}: {}",
                     hour, minute,
                     packet.sender(),
                     packet.data()
@@ -184,9 +193,14 @@ async fn handle_server(mut reader: OwnedReadHalf, writer: Arc<Mutex<OwnedWriteHa
             },
 
             PacketKind::JOIN => {
-                println!("\r[{}:{}] [SERVER] {} {}",
+                println!("\r[{:02}:{:02}] [SERVER] {} {}",
                     hour, minute,
-                    dec_username(packet.data()).unwrap_or("guest".to_string()),
+                    get_username(packet.sender())
+                        .await
+                        .unwrap_or(
+                            dec_username(packet.sender())
+                                .unwrap_or("guest".to_string())
+                        ),
                     "joined the chat!"
                 );
 
@@ -200,9 +214,14 @@ async fn handle_server(mut reader: OwnedReadHalf, writer: Arc<Mutex<OwnedWriteHa
             },
 
             PacketKind::LEFT => {
-                println!("\r[{}:{}] [SERVER] {} {}",
+                println!("\r[{:02}:{:02}] [SERVER] {} {}",
                     hour, minute,
-                    dec_username(packet.data()).unwrap_or("guest".to_string()),
+                    get_username(packet.sender())
+                        .await
+                        .unwrap_or(
+                            dec_username(packet.sender())
+                                .unwrap_or("guest".to_string())
+                        ),
                     "left the chat!"
                 );
                 let mut packet = Packet::new(&username, "SERVER");
@@ -236,6 +255,19 @@ fn dec_username(username: String) -> Option<String> {
         .map_err(|e| format!("Bad nonce: {e}")).unwrap();
 
     utils::decrypt(key, &name, &nonce_bytes).ok()
+}
+
+// brutforce better than doing crypto stuff
+async fn get_username(encrypted_username: String) -> Option<String> {
+    let map = LIST.lock().await;
+
+    for (username, enc_username) in map.iter() {
+        if enc_username.eq(&encrypted_username) {
+            return Some(username.clone());
+        }
+    }
+
+    None
 }
 
 async fn user_list(data: String) {
