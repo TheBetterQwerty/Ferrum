@@ -14,6 +14,7 @@ use aes_gcm::{
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub enum PacketKind {
     LOGIN, // packet sent during login
+    AUTH, // auth packet for checking user validity
     SERVER, // only for server sent messages
     PRIVATE, // only for private messages
     MESSAGE, // other messages
@@ -144,6 +145,12 @@ impl Packet {
         self.data = msg.to_string();
         self.enc = false;
     }
+}
+
+pub fn create_hmac(key: &[u8], data: &str) -> String {
+    let mut mac = <HmacSha256 as HmacKeyInit>::new_from_slice(key).expect("[!] Error in creating hmac");
+    mac.update(data.as_bytes());
+    encode_data(mac.finalize().into_bytes())
 }
 
 pub fn get_nonce() -> Vec<u8> {

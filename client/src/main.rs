@@ -1,5 +1,5 @@
 use tokio::net::{tcp::{OwnedReadHalf, OwnedWriteHalf}, TcpStream};
-use utils::{PacketKind, Packet};
+use utils::{create_hmac, Packet, PacketKind};
 use std::sync::OnceLock;
 use std::io::{Result, Write};
 use std::sync::{Arc, LazyLock};
@@ -134,7 +134,7 @@ async fn handle_server(mut reader: OwnedReadHalf, writer: Arc<Mutex<OwnedWriteHa
 
         let (hour, minute) = {
             let time = packet.time() % (24 * 3600);
-            let hours = time / 3600;
+            let hours = ((time / 3600) % 12) + 1;
             let minute = (time % 3600) / 60;
             (hours, minute)
         };
@@ -154,10 +154,9 @@ async fn handle_server(mut reader: OwnedReadHalf, writer: Arc<Mutex<OwnedWriteHa
                     hour, minute,
                     get_username(packet.sender())
                         .await
-                        .unwrap_or(
-                            dec_username(packet.sender())
-                                .unwrap_or("guest".to_string())
-                        ),
+                        .unwrap_or_else(|| {
+                            dec_username(packet.sender()).unwrap_or("guest".to_string())
+                        }),
                     data
                 );
 
@@ -176,10 +175,9 @@ async fn handle_server(mut reader: OwnedReadHalf, writer: Arc<Mutex<OwnedWriteHa
                     hour, minute,
                     get_username(packet.sender())
                         .await
-                        .unwrap_or(
-                            dec_username(packet.sender())
-                                .unwrap_or("guest".to_string())
-                        ),
+                        .unwrap_or_else(|| {
+                            dec_username(packet.sender()).unwrap_or("guest".to_string())
+                        }),
                     data
                 );
             },
@@ -197,10 +195,9 @@ async fn handle_server(mut reader: OwnedReadHalf, writer: Arc<Mutex<OwnedWriteHa
                     hour, minute,
                     get_username(packet.sender())
                         .await
-                        .unwrap_or(
-                            dec_username(packet.sender())
-                                .unwrap_or("guest".to_string())
-                        ),
+                        .unwrap_or_else(|| {
+                            dec_username(packet.data()).unwrap_or("guest".to_string())
+                        }),
                     "joined the chat!"
                 );
 
@@ -218,16 +215,31 @@ async fn handle_server(mut reader: OwnedReadHalf, writer: Arc<Mutex<OwnedWriteHa
                     hour, minute,
                     get_username(packet.sender())
                         .await
-                        .unwrap_or(
-                            dec_username(packet.sender())
-                                .unwrap_or("guest".to_string())
-                        ),
+                        .unwrap_or_else(|| {
+                            dec_username(packet.data()).unwrap_or("guest".to_string())
+                        }),
                     "left the chat!"
                 );
                 let mut packet = Packet::new(&username, "SERVER");
                 packet.set_kind(PacketKind::USERLIST);
 
                 if let Err(err) = writer.lock().await.write_all(&packet.serialize()).await {
+                    eprintln!("[!] Error: {err}");
+                    return;
+                }
+            },
+
+            PacketKind::AUTH => {
+                let mut ack_packet = Packet::new(&username, "SERVER");
+                ack_packet.set_kind(PacketKind::AUTH);
+                ack_packet.set_data_unencrypted(
+                    &create_hmac(
+                        KEY.get().unwrap(),
+                        &packet.data()
+                    )
+                );
+
+                if let Err(err) = writer.lock().await.write_all(&ack_packet.serialize()).await {
                     eprintln!("[!] Error: {err}");
                     return;
                 }
