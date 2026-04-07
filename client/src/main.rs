@@ -1,10 +1,6 @@
 use std::{error::Error, io::{self}, sync::Arc};
 use ratatui::{
-    backend::CrosstermBackend,
-    layout::{Constraint, Direction, Layout, Rect, Alignment},
-    style::{Color, Modifier, Style},
-    widgets::{Block, Borders, Paragraph, Wrap, BorderType},
-    Terminal,
+    Terminal, backend::CrosstermBackend, layout::{Alignment, Constraint, Direction, Layout, Rect}, style::{Color, Modifier, Style}, widgets::{Block, BorderType, Borders, List, ListItem, ListState, Paragraph, Wrap}
 };
 use crossterm::{
     event::{self, Event, KeyCode},
@@ -55,12 +51,16 @@ struct App {
     exit: bool,
     users: Vec<String>,
     messages: Vec<String>,
+    scroll_state: ListState,
     net_tx: Option<UnboundedSender<UiToNet>>,
     network_started: bool,
 }
 
 impl App {
     fn new() -> Self {
+        let mut scroll_state = ListState::default();
+        scroll_state.select(None);
+
         Self {
             previous_screen: None,
             screen: Screen::Login,
@@ -72,6 +72,7 @@ impl App {
             exit: false,
             users: Vec::new(),
             messages: Vec::new(),
+            scroll_state: scroll_state,
             net_tx: None,
             network_started: false,
         }
@@ -89,6 +90,32 @@ impl App {
             let remove = self.messages.len() - 200;
             self.messages.drain(0..remove);
         }
+
+        self.scroll_state.select(Some(self.messages.len().saturating_sub(1)));
+    }
+
+    fn scroll_up(&mut self) {
+        let i = match self.scroll_state.selected() {
+            Some(i) => if i == 0 { 0 } else { i - 1 },
+            None => 0
+        };
+
+        self.scroll_state.select(Some(i));
+    }
+
+    fn scroll_down(&mut self) {
+        let i = match self.scroll_state.selected() {
+            Some(i) => {
+                if i >= self.messages.len().saturating_sub(1) {
+                    i
+                } else {
+                    i + 1
+                }
+            },
+            None => 0
+        };
+
+        self.scroll_state.select(Some(i));
     }
 
     fn set_users(&mut self, users: Vec<String>) {
@@ -130,7 +157,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         terminal.draw(|f| {
             match &app.screen {
                 Screen::Login => draw_login(f, &app),
-                Screen::Chat => draw_chat(f, &app),
+                Screen::Chat => draw_chat(f, &mut app),
                 Screen::Error(err) => draw_error(f, &err, &app),
             }
         })?;
@@ -364,7 +391,7 @@ fn draw_login(f: &mut ratatui::Frame, app: &App) {
     f.render_widget(login, chunks[6]);
 }
 
-fn draw_chat(f: &mut ratatui::Frame, app: &App) {
+fn draw_chat(f: &mut ratatui::Frame, app: &mut App) {
     let size = f.area();
 
     let background = Block::default().style(Style::default().bg(Color::Black));
@@ -397,16 +424,18 @@ fn draw_chat(f: &mut ratatui::Frame, app: &App) {
         .block(Block::default().borders(Borders::ALL).title("Users").style(Style::default().bg(Color::Black)));
     f.render_widget(users, main_chunks[0]);
 
-    let messages_text: String = if app.messages.is_empty() {
-        "No messages yet".to_string()
-    } else {
-        app.messages.join("\n")
-    };
+    let messages: Vec<ListItem> = app
+        .messages
+        .iter()
+        .map(|m| ListItem::new(m.as_str()))
+        .collect();
 
-    let messages = Paragraph::new(messages_text)
-        .block(Block::default().borders(Borders::ALL).title("Messages").style(Style::default().bg(Color::Black)))
-        .wrap(Wrap { trim: false });
-    f.render_widget(messages, main_chunks[1]);
+    let message_list = List::new(messages)
+        .block(Block::default().borders(Borders::ALL).title("Messages"))
+        .style(Style::default().fg(Color::White))
+        .highlight_style(Style::default().bg(Color::Indexed(236)).add_modifier(Modifier::BOLD));
+
+    f.render_stateful_widget(message_list, main_chunks[1], &mut app.scroll_state);
 
     let input = Paragraph::new(format!(
         "{}: {}",
@@ -472,6 +501,10 @@ fn handle_error_input_sync(app: &mut App, code: KeyCode) -> Result<(), Box<dyn E
 
 fn handle_chat_input_sync(app: &mut App, code: KeyCode) -> Result<(), Box<dyn Error>> {
     match code {
+        KeyCode::Up => app.scroll_up(),
+        KeyCode::Down  => app.scroll_down(),
+        KeyCode::PageDown => for _ in 0..10 { app.scroll_down(); },
+        KeyCode::PageUp => for _ in 0..10 { app.scroll_up(); },
         KeyCode::Char(c) => app.chat_input.push(c),
         KeyCode::Backspace => {
             app.chat_input.pop();

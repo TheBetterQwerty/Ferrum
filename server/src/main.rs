@@ -1,14 +1,12 @@
 /* Imports */
 use std::{
-    io::Result,
-    collections::HashMap,
-    sync::{Arc, OnceLock}
+    collections::HashMap, io::Result, sync::{Arc, LazyLock, OnceLock}
 };
 use tokio::{
     net::{TcpListener, TcpStream},
     io::{AsyncReadExt, AsyncWriteExt},
     net::tcp::{OwnedWriteHalf, OwnedReadHalf},
-    sync::Mutex
+    sync::Mutex,
 };
 use utils::{Packet, PacketKind};
 
@@ -16,19 +14,8 @@ type ThreadLock<T,G> = Arc<Mutex<HashMap<T, G>>>;
 
 const ADDRS: &'static str = "127.0.0.1:8080";
 const BUFFER_SPACE: usize = 4096;
-static AUTH: OnceLock<String> = OnceLock::new();
+static AUTH: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
 static C: OnceLock<String> = OnceLock::new();
-
-/* TODO:
-* # Potential Solution for different users logging without password
-*   . on startup create a random text(C)
-*   . send to first user and save the hmac it sends of that text using the real key
-*   . user2 joins give same random text(C) and if it returns the same hmac then allow else kick
-*
-*   # Issues:
-*   . if everyone leaves server doesnt remove the random key so we gotta give the same key else
-*   wont work this can be solved in next patch
-* */
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -41,6 +28,14 @@ async fn main() -> Result<()> {
     loop {
         let (sock, _) = stream.accept().await?;
         let users = Arc::clone(&users_list);
+
+        {
+            // Remove the AUTH answer if user list is empty
+            if users.lock().await.is_empty() {
+                let mut lock = AUTH.lock().await;
+                *lock = None;
+            }
+        }
 
         tokio::spawn(async move {
             handle_con(sock, users).await;
@@ -83,12 +78,14 @@ async fn authentication(reader: &mut OwnedReadHalf,
         return false;
     }
 
-    if AUTH.get().is_none() {
+    let mut lock = AUTH.lock().await;
+
+    if (*lock).is_none() {
         // it wasnt set before so it means that its the first user
-        AUTH.set(ack_auth_packet.data()).unwrap();
+        *lock = Some(ack_auth_packet.data());
         true
     } else {
-        AUTH.get().unwrap().eq(&ack_auth_packet.data())
+        lock.as_ref().unwrap().eq(&ack_auth_packet.data())
     }
 }
 

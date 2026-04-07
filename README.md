@@ -26,8 +26,8 @@ Ferrum is a lightweight and secure TUI-based chatting program written in rust. I
 cargo build --release
 
 # Server
-./target/debug/Ferrum
+./target/release/Ferrum
 
 # Client
-./target/debug/client
+./target/release/client
 ```
